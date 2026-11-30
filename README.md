@@ -1,12 +1,12 @@
 # Tu mini MCP
 
-Un servidor MCP pequeño y tuyo, con datos en directo. Incluye `tiempo_en(ciudad)` y `consultar_nutriscore(codigo_barras)`, que consulta el nombre y el Nutri-Score del producto en Open Food Facts. Se publica como un servicio nuevo de Render, aparte de tu modelo.
+Un servidor MCP pequeño y tuyo, con datos en directo. Incluye `tiempo_en(ciudad)`, `consultar_nutriscore(codigo_barras)` y `consultar_mortalidad_ine()`, que consulta la tabla oficial 49075 del INE.
 
 Los pasos para la clase están en la guía de la sesión 4 (`tu-mcp.md`, "Primero, tu mini MCP"), con la lista de APIs recomendadas.
 
 | Archivo | Qué hace | ¿Lo tocas? |
 |---|---|---|
-| `servidor_mcp.py` | Las herramientas `tiempo_en` y `consultar_nutriscore` | Sí: el nombre, las instrucciones y el User-Agent |
+| `servidor_mcp.py` | `tiempo_en`, `consultar_nutriscore` y `consultar_mortalidad_ine` | Sí: herramientas, instrucciones y User-Agent |
 | `probar.py` | Lista las herramientas y llama a cada una; acaba en "Todo bien" | Sí: la lista `PRUEBAS` |
 | `main.py` | La aplicación web: `/health`, y el MCP en `/mcp` con token | No |
 | `requirements.txt` | Las versiones exactas probadas (`mcp==2.3.0`) | No |
@@ -66,6 +66,8 @@ Si PowerShell dice "running scripts is disabled": `Set-ExecutionPolicy -Scope Cu
 ## Tu herramienta
 
 `consultar_nutriscore` usa `_pedir` para llamar a Open Food Facts. La herramienta devuelve un error claro si el producto no existe o no tiene nombre o Nutri-Score; no da recomendaciones médicas.
+
+`consultar_mortalidad_ine` lee directamente el CSV oficial de la tabla 49075. Devuelve filas agregadas desde 2017 para el total y cinco capítulos de causas; omite las cifras que el INE aún no ha publicado.
 
 ## Lo que se aprendió el 26/11/2026
 

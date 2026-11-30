@@ -15,7 +15,10 @@ Tres trampas que esta base ya resuelve (no las "arregles"):
 
 Lo que lleva CAMBIA lo cambias tú (o tu agente). El resto, déjalo como está.
 """
+import csv
+import io
 import os
+import re
 import time
 import unicodedata
 from datetime import datetime
@@ -40,9 +43,9 @@ mcp = MCPServer(
     # CAMBIA: lo primero que lee la IA de tu servidor. Qué herramientas hay, para
     # qué sirve cada una y la regla de las cifras. Añade la tuya.
     instructions=(
-        "Consulta productos de Open Food Facts con consultar_nutriscore y el tiempo actual "
-        "con tiempo_en. Para datos de productos, pide un código de barras y no inventes "
-        "valores; usa la fuente devuelta."
+        "Consulta productos de Open Food Facts con consultar_nutriscore, datos oficiales "
+        "de mortalidad del INE con consultar_mortalidad_ine y el tiempo actual con tiempo_en. "
+        "Para datos de productos y mortalidad, usa siempre la fuente devuelta y no inventes cifras."
     ),
 )
 
@@ -251,6 +254,91 @@ def consultar_nutriscore(
         "nombre_producto": nombre,
         "nutriscore": nutriscore,
         "fuente": "Open Food Facts",
+    }
+
+
+def _pedir_csv_ine() -> str:
+    """Descarga el CSV oficial de la tabla 49075 del INE."""
+    try:
+        respuesta = httpx.get(
+            "https://www.ine.es/jaxi/files/t/es/csv_bdsc/49075.csv",
+            headers=CABECERAS,
+            timeout=30,
+            follow_redirects=True,
+        )
+    except httpx.HTTPError:
+        raise ToolError("El INE no responde. Prueba otra vez más tarde.")
+    if respuesta.status_code == 429:
+        raise ToolError("El INE limita temporalmente las consultas. Espera un minuto y prueba otra vez.")
+    if respuesta.status_code >= 500:
+        raise ToolError(f"El INE falla ahora mismo (error {respuesta.status_code}). Prueba más tarde.")
+    if respuesta.status_code >= 400:
+        raise ToolError(
+            f"No se pudo descargar la tabla de mortalidad del INE (error {respuesta.status_code}). "
+            "Prueba más tarde."
+        )
+    try:
+        return respuesta.content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ToolError("El INE devolvió un CSV con una codificación inesperada. Prueba más tarde.")
+
+
+def _parsear_mortalidad_ine(contenido: str) -> list[dict]:
+    """Extrae los datos agregados disponibles desde 2017 para España."""
+    lector = csv.DictReader(io.StringIO(contenido), delimiter=";")
+    observaciones = []
+    for fila in lector:
+        causa = (fila.get("Causa de muerte") or "").strip()
+        coincidencia = re.match(r"^(\d{3}-\d{3})\s+(.+)$", causa)
+        if not coincidencia or fila.get("Sexo") != "Total" or fila.get("Edad") != "Todas las edades":
+            continue
+
+        codigo, nombre = coincidencia.groups()
+        if codigo not in {"001-102", "009-041", "046-049", "050-052", "053-061", "062-067"}:
+            continue
+        try:
+            year = int(fila["Periodo"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if year < 2017:
+            continue
+
+        valor = (fila.get("Total") or "").strip().strip('"')
+        if not valor:
+            continue
+        try:
+            muertes = int(valor.replace(".", "").replace(",", ""))
+        except ValueError:
+            continue
+
+        observaciones.append({
+            "year": year,
+            "cause_code": codigo,
+            "cause": nombre.strip(),
+            "deaths": muertes,
+        })
+
+    return sorted(observaciones, key=lambda item: (item["year"], item["cause_code"]))
+
+
+@mcp.tool(annotations=SOLO_LEER)
+def consultar_mortalidad_ine() -> dict:
+    """Consulta datos agregados de mortalidad de España en la tabla oficial 49075 del INE.
+
+    Úsala para comprobar cifras nuevas o revisadas desde 2017 para el total y los cinco
+    capítulos de causas incluidos en el proyecto. Devuelve las observaciones disponibles
+    con año, código, causa y defunciones; las filas sin cifra publicada se omiten.
+    """
+    observaciones = _parsear_mortalidad_ine(_pedir_csv_ine())
+    if not observaciones:
+        raise ToolError(
+            "La tabla del INE no devolvió cifras para las causas previstas. "
+            "Comprueba la tabla 49075 del INE e inténtalo más tarde."
+        )
+    return {
+        "observaciones": observaciones,
+        "fuente": "INE, tabla 49075",
+        "url_fuente": "https://www.ine.es/jaxiT3/Tabla.htm?t=49075",
     }
 
 

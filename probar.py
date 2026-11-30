@@ -34,6 +34,7 @@ PRUEBAS = [
     ("tiempo_en", {"ciudad": "Xyzzyqwerty"}, True),  # una ciudad que no existe: tiene que dar ERROR
     ("consultar_nutriscore", {"codigo_barras": "3017624010701"}, False),
     ("consultar_nutriscore", {"codigo_barras": "0000000000000"}, True),
+    ("consultar_mortalidad_ine", {}, False),
 ]
 
 
