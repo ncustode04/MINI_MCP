@@ -1,5 +1,5 @@
 # Opcional: Render lee este archivo con "New, Blueprint". En clase se crea a mano con
-# "New, Web Service" y estos mismos valores (la guía los da paso a paso).
+# "New, Web Service" y estos mismos valores.
 services:
   - type: web
     name: mini-mcp  # CAMBIA: el nombre de tu servicio. Sale en la URL
@@ -15,4 +15,7 @@ services:
       # Tu token: Render te lo pide al crear el servicio. Nunca en el repo.
       # Sin MCP_TOKEN, /mcp no se abre a nadie.
       - key: MCP_TOKEN
+        sync: false
+      # Clave publicable de Supabase para buscar_mortalidad_ine. Nunca en el repo.
+      - key: SUPABASE_PUBLISHABLE_KEY
         sync: false

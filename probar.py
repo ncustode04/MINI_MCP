@@ -1,4 +1,4 @@
-"""Prueba tu mini MCP sin asistente: lista sus herramientas y llama a cada una.
+"""Prueba el servidor MCP de Anticipar para cuidar: lista sus herramientas y llama a cada una.
 
 Con el entorno activado y el servidor arrancado en otra terminal (uvicorn main:app --reload):
 
@@ -9,6 +9,7 @@ Con el entorno activado y el servidor arrancado en otra terminal (uvicorn main:a
       $env:MCP_TOKEN = "prueba-local"
       python probar.py
 
+Para `buscar_mortalidad_ine`, el servidor (local o Render) necesita `SUPABASE_PUBLISHABLE_KEY`.
 Para probar el de Render, cambia MCP_URL por https://tu-servicio.onrender.com/mcp
 y MCP_TOKEN por el tuyo de Render.
 
@@ -29,11 +30,11 @@ TOKEN = os.environ.get("MCP_TOKEN", "")
 
 # Una llamada por línea: (herramienta, argumentos, si TIENE que dar error).
 PRUEBAS = [
-    ("tiempo_en", {"ciudad": "Bogotá"}, False),
-    ("tiempo_en", {"ciudad": "Valencia, Venezuela"}, False),
-    ("tiempo_en", {"ciudad": "Xyzzyqwerty"}, True),  # una ciudad que no existe: tiene que dar ERROR
-    ("consultar_nutriscore", {"codigo_barras": "3017624010701"}, False),
-    ("consultar_nutriscore", {"codigo_barras": "0000000000000"}, True),
+    ("buscar_mortalidad_ine", {"causa": "tumores", "year": 2025}, False),
+    ("buscar_mortalidad_ine", {"year": 2024, "deaths_min": 100001, "orden": "desc"}, False),
+    ("buscar_mortalidad_ine", {"deaths_min": 50000, "deaths_max": 10000}, True),
+    ("predecir_salud", {"age": 60, "sex": "1", "bmi": "2", "smoking": "3", "activity": 3}, False),
+    ("predecir_salud", {"age": 12, "sex": "1", "bmi": "2", "smoking": "3", "activity": 3}, True),
     ("consultar_mortalidad_ine", {}, False),
 ]
 

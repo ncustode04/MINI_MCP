@@ -1,260 +1,102 @@
-"""Tu mini MCP (sesión 4): un servidor MCP pequeño, tuyo, con datos en directo.
+"""Servidor MCP del proyecto Anticipar para cuidar.
 
-Trae UNA herramienta de ejemplo:
-    tiempo_en(ciudad)   el tiempo de ahora en cualquier ciudad del mundo (sin clave)
-Tú añades la tuya en el bloque "CAMBIA: TU HERRAMIENTA", con una API pública sin clave.
+Expone tres herramientas de solo lectura:
+  - buscar_mortalidad_ine: consulta la tabla agregada public.mortalidad_ine en Supabase.
+  - predecir_salud: llama a /predict de la API de regresión logística (encuesta INE 2020).
+  - consultar_mortalidad_ine: descarga en directo la tabla 49075 del INE para el agente.
 
 main.py lo monta en /mcp y le pone delante el token (MCP_TOKEN).
 
-Tres trampas que esta base ya resuelve (no las "arregles"):
-  1. Es mcp 2.x: la clase se llama MCPServer. FastMCP era la 1.x y aquí da
-     "No module named 'mcp.server.fastmcp'". Tampoco instales el paquete fastmcp.
-  2. Este archivo NO se puede llamar mcp.py: taparía la librería mcp.
-  3. En Render, sin RENDER_EXTERNAL_HOSTNAME en allowed_hosts, todo da
-     421 Misdirected Request. Render pone esa variable sola.
-
-Lo que lleva CAMBIA lo cambias tú (o tu agente). El resto, déjalo como está.
+Reglas de esta base (mcp 2.x):
+  1. La clase se llama MCPServer (no FastMCP ni el paquete fastmcp).
+  2. Este archivo no debe llamarse mcp.py.
+  3. En Render, RENDER_EXTERNAL_HOSTNAME debe estar en allowed_hosts para evitar 421.
 """
 import csv
 import io
 import os
 import re
-import time
 import unicodedata
-from datetime import datetime
-from typing import Annotated
-from zoneinfo import ZoneInfo
+from typing import Annotated, Literal
 
 import httpx
-from mcp.server.mcpserver import MCPServer  # trampa 1: MCPServer, no FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-SOLO_LEER = ToolAnnotations(read_only_hint=True, open_world_hint=True)  # no cambia nada; lee de internet
+SOLO_LEER = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
-# CAMBIA: quién llama, con el nombre de tu mini MCP. Algunas APIs (MET Norway,
-# Wikipedia, Open Food Facts) rechazan a quien no dice quién es.
-CABECERAS = {"User-Agent": "mini-mcp-openfoodfacts/1.0 (https://github.com/ncustode04/MINI_MCP)"}
+CABECERAS = {
+    "User-Agent": "mcp-anticipar-para-cuidar/1.0 (https://github.com/ncustode04/MINI_MCP)",
+}
+
+DEFAULT_SUPABASE_URL = "https://lxgwhofkkpavqytdgtmg.supabase.co"
+DEFAULT_PREDICT_API_URL = "https://nicole-custode-1.onrender.com"
+CAUSAS_INE = {"001-102", "009-041", "046-049", "050-052", "053-061", "062-067"}
 
 mcp = MCPServer(
-    name="mini-mcp-openfoodfacts",  # CAMBIA: el nombre de tu mini MCP, en minúsculas y con guiones
-    # CAMBIA: lo primero que lee la IA de tu servidor. Qué herramientas hay, para
-    # qué sirve cada una y la regla de las cifras. Añade la tuya.
+    name="anticipar-para-cuidar",
     instructions=(
-        "Consulta productos de Open Food Facts con consultar_nutriscore, datos oficiales "
-        "de mortalidad del INE con consultar_mortalidad_ine y el tiempo actual con tiempo_en. "
-        "Para datos de productos y mortalidad, usa siempre la fuente devuelta y no inventes cifras."
+        "Herramientas del proyecto Anticipar para cuidar: "
+        "1) buscar_mortalidad_ine consulta cifras agregadas de mortalidad en España (2017-2025, 2025 provisional) "
+        "en Supabase; "
+        "2) consultar_mortalidad_ine consulta en directo la tabla oficial 49075 del INE para detectar novedades; "
+        "3) predecir_salud devuelve estimaciones exploratorias de respuestas declaradas en la Encuesta Europea de "
+        "Salud en España 2020 (no es diagnóstico ni riesgo clínico futuro). "
+        "Usa siempre los datos devueltos por las herramientas, no inventes cifras y nunca vincules la mortalidad "
+        "agregada con la estimación de una persona."
     ),
 )
 
 
-# ---------- Ayudantes (no son herramientas: la IA no los ve) ----------
-
-def _pedir(url: str, params: dict, quien: str) -> dict | list:
-    """Llama a una API pública y devuelve su JSON, o un ToolError que la IA entiende."""
-    try:
-        respuesta = httpx.get(url, params=params, headers=CABECERAS, timeout=20, follow_redirects=True)
-    except httpx.HTTPError:
-        raise ToolError(f"{quien} no responde. Prueba otra vez en un minuto.")
-    if respuesta.status_code == 429:
-        raise ToolError(
-            f"{quien} dice que le llegan demasiadas peticiones (error 429). "
-            "Espera un minuto y prueba otra vez."
-        )
-    if respuesta.status_code >= 500:
-        raise ToolError(
-            f"{quien} falla ahora mismo (error {respuesta.status_code}). "
-            "Prueba otra vez en un minuto; si sigue fallando, su servicio está caído."
-        )
-    if respuesta.status_code >= 400:  # 400, 404...: casi siempre, un dato que la API no reconoce
-        raise ToolError(
-            f"{quien} no reconoce lo que le hemos pedido (error {respuesta.status_code}). "
-            f"Revisa estos datos y prueba con otros: {params}"
-        )
-    try:
-        return respuesta.json()
-    except ValueError:
-        raise ToolError(f"{quien} no ha devuelto JSON. Prueba otra vez en un minuto.")
-
+# ---------- Ayudantes ----------
 
 def _comparable(texto: str) -> str:
-    """'México' y 'mexico' se comparan igual: sin acentos, sin mayúsculas."""
+    """Normaliza texto sin acentos ni mayúsculas para búsquedas flexibles."""
     sin_acentos = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
     return sin_acentos.strip().lower()
 
 
-_ciudades: dict[str, tuple[dict, list[str]]] = {}  # una ciudad no se mueve: se busca una vez
-_tiempo: dict[str, tuple[float, dict]] = {}        # el tiempo de una ciudad se guarda 10 minutos
-
-
-def _buscar_ciudad(texto: str) -> tuple[dict, list[str]]:
-    """'Lima' o 'Valencia, Venezuela' pasan a coordenadas, con el buscador de Open-Meteo.
-
-    Devuelve la ciudad elegida (la más poblada con ese nombre) y, si no se dijo el
-    país, las otras que se llaman igual, para que la IA pueda avisar.
-    """
-    clave = _comparable(texto)
-    if clave in _ciudades:
-        return _ciudades[clave]
-    nombre, coma, pais = texto.rpartition(",")
-    if not coma:  # sin coma: todo es el nombre de la ciudad
-        nombre, pais = pais, ""
-    datos = _pedir(
-        "https://geocoding-api.open-meteo.com/v1/search",
-        {"name": nombre.strip(), "count": 10, "language": "es"},
-        "El buscador de ciudades de Open-Meteo",
-    )
-    sitios = datos.get("results") or []
-    if pais.strip():  # 'Valencia, Venezuela', 'Valencia, VE' o 'Springfield, Illinois'
-        buscado = _comparable(pais)
-        sitios = [s for s in sitios if buscado in (
-            _comparable(s.get("country") or ""), _comparable(s.get("country_code") or ""),
-            _comparable(s.get("admin1") or ""),
-        )]
-    if not sitios:
-        raise ToolError(
-            f"No encuentro la ciudad '{texto}'. Escribe solo el nombre de la ciudad, sin calle ni código "
-            "postal (por ejemplo Bogotá o Lima). Si es una ciudad pequeña o el nombre se repite, añade el "
-            "país después de una coma: 'Valencia, Venezuela'."
-        )
-    mismo_nombre = {_comparable(nombre), _comparable(sitios[0]["name"])}
-    otras = [] if pais.strip() else [  # las que se llaman igual y tienen más de 50.000 habitantes
-        f"{s['name']} ({', '.join(x for x in (s.get('admin1'), s.get('country')) if x)})"
-        for s in sitios[1:] if (s.get("population") or 0) >= 50_000 and _comparable(s["name"]) in mismo_nombre
-    ][:3]
-    _ciudades[clave] = (sitios[0], otras)
-    return _ciudades[clave]
-
-
-CIELO = [  # el principio del symbol_code de MET Norway, en palabras
-    ("clearsky", "despejado"), ("fair", "casi despejado"), ("partlycloudy", "parcialmente nublado"),
-    ("cloudy", "nublado"), ("fog", "niebla"), ("lightrainshowers", "chubascos ligeros"),
-    ("heavyrainshowers", "chubascos fuertes"), ("rainshowers", "chubascos"), ("lightrain", "lluvia ligera"),
-    ("heavyrain", "lluvia fuerte"), ("rain", "lluvia"), ("lightsleet", "aguanieve ligera"),
-    ("sleet", "aguanieve"), ("lightsnow", "nieve ligera"), ("heavysnow", "nieve fuerte"),
-    ("snow", "nieve"), ("thunder", "tormenta"),
-]
-
-
-def _hora_local(instante_utc: str, zona: str | None) -> str:
-    """'2026-11-26T20:00:00Z' pasa a '15:00' en la hora de la ciudad."""
-    momento = datetime.fromisoformat(instante_utc.replace("Z", "+00:00"))
+def _pedir_json(
+    metodo: str,
+    url: str,
+    quien: str,
+    *,
+    params: dict | None = None,
+    json_body: dict | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+) -> dict | list:
+    """Llama a una API HTTP y devuelve su JSON o un ToolError legible."""
+    cabeceras = {**CABECERAS, **(headers or {})}
     try:
-        return momento.astimezone(ZoneInfo(zona or "UTC")).strftime("%H:%M")
-    except Exception:  # zona desconocida: mejor la hora UTC que un error
-        return momento.strftime("%H:%M UTC")
-
-
-# ---------- La herramienta de ejemplo ----------
-# La IA no lee tu código: lee el nombre de la herramienta, su docstring (el texto
-# entre las tres comillas) y la descripción de cada parámetro. Eso es la interfaz.
-
-@mcp.tool(annotations=SOLO_LEER)
-def tiempo_en(
-    ciudad: Annotated[str, Field(
-        description="Ciudad de cualquier país, por ejemplo Bogotá, Quito o Lima. Si el nombre se repite "
-                    "en varios países, añade el país después de una coma: 'Valencia, Venezuela'",
-        min_length=2, max_length=80,
-    )],
-) -> dict:
-    """El tiempo que hace AHORA MISMO en una ciudad de cualquier país: temperatura, cielo,
-    lluvia prevista para la próxima hora, viento y humedad, con la hora local del dato.
-
-    Úsala para cualquier pregunta sobre el tiempo de este momento ("¿hace calor en Lima?",
-    "¿llueve en Quito?", "¿qué tiempo hace en mi ciudad?"). No da previsiones de otros días.
-    Si devuelve otras_ciudades_con_ese_nombre y el usuario hablaba de otra, llámala otra vez
-    con el país: 'Valencia, Venezuela'. Datos de MET Norway, el servicio meteorológico de
-    Noruega, que cubre todo el mundo y se actualiza cada hora.
-    """
-    sitio, otras = _buscar_ciudad(ciudad)
-    clave = f"{sitio['latitude']:.4f},{sitio['longitude']:.4f}"
-    guardado = _tiempo.get(clave)
-    if guardado and time.time() - guardado[0] < 600:  # MET Norway pide no repetir la misma consulta
-        return guardado[1]
-
-    datos = _pedir(
-        "https://api.met.no/weatherapi/locationforecast/2.0/compact",
-        {"lat": round(sitio["latitude"], 4), "lon": round(sitio["longitude"], 4)},  # 4 decimales, como pide
-        "La API del tiempo de MET Norway",
-    )
-    serie = datos["properties"]["timeseries"][0]  # la hora en curso
-    ahora = serie["data"]["instant"]["details"]
-    proxima_hora = serie["data"].get("next_1_hours", {})
-    simbolo = proxima_hora.get("summary", {}).get("symbol_code", "")
-
-    resultado = {
-        "ciudad": sitio["name"],
-        "region": sitio.get("admin1"),
-        "pais": sitio.get("country"),
-        "hora_local_del_dato": _hora_local(serie["time"], sitio.get("timezone")),
-        "temperatura_c": ahora["air_temperature"],
-        "cielo": next((texto for codigo, texto in CIELO if simbolo.startswith(codigo)), simbolo or "sin dato"),
-        "lluvia_proxima_hora_mm": proxima_hora.get("details", {}).get("precipitation_amount"),
-        "viento_kmh": round(ahora["wind_speed"] * 3.6, 1),  # MET Norway lo da en m/s
-        "humedad_pct": round(ahora["relative_humidity"]),
-        "es_de_noche": simbolo.endswith("_night"),
-        "fuente": "MET Norway (api.met.no); la ciudad, del buscador de Open-Meteo",
-    }
-    if otras:
-        resultado["otras_ciudades_con_ese_nombre"] = otras
-    _tiempo[clave] = (time.time(), resultado)
-    return resultado
-
-
-# ======================================================================
-# CAMBIA: TU HERRAMIENTA. Copia este molde aquí debajo, quítale los # y rellénalo.
-#   1. La URL de tu API y sus parámetros, probados antes en el navegador.
-#   2. El nombre: un verbo o una pregunta con su cosa (festivos_de, cambio_de_moneda,
-#      buscar_libro). En minúsculas y con _.
-#   3. La descripción de cada parámetro y el docstring, para alguien que no ve tu código.
-#   4. Lo que devuelves: pocos campos, con nombres claros, y la fuente.
-#   5. Un ToolError en español que diga qué hacer cuando no hay resultado.
-#   6. Una llamada en PRUEBAS de probar.py.
-# Si tu API necesita un número, usa int o float en lugar de str, con ge= y le= si tiene límites.
-# ======================================================================
-@mcp.tool(annotations=SOLO_LEER)
-def consultar_nutriscore(
-    codigo_barras: Annotated[str, Field(
-        description="Código de barras del producto, formado por dígitos; por ejemplo 3017624010701.",
-        min_length=8, max_length=14, pattern=r"^[0-9]+$",
-    )],
-) -> dict:
-    """Busca en Open Food Facts el nombre y el Nutri-Score disponibles para un producto.
-
-    Úsala cuando pregunten por esos datos y proporcionen un código de barras.
-    Devuelve código, nombre, Nutri-Score y fuente; no da recomendaciones médicas.
-    """
-    datos = _pedir(
-        f"https://world.openfoodfacts.org/api/v2/product/{codigo_barras}.json",
-        {"fields": "product_name,nutriscore_grade"},
-        "Open Food Facts",
-    )
-    if not isinstance(datos, dict):
-        raise ToolError("Open Food Facts devolvió una respuesta inesperada. Prueba otra vez más tarde.")
-
-    producto = datos.get("product")
-    if datos.get("status") != 1 or not isinstance(producto, dict):
-        raise ToolError(
-            f"No encuentro el producto con el código {codigo_barras}. "
-            "Revisa que esté bien escrito y registrado en Open Food Facts."
+        respuesta = httpx.request(
+            metodo,
+            url,
+            params=params,
+            json=json_body,
+            headers=cabeceras,
+            timeout=timeout,
+            follow_redirects=True,
         )
+    except httpx.HTTPError:
+        raise ToolError(f"{quien} no responde ahora mismo. Prueba otra vez en un minuto.")
 
-    nombre = producto.get("product_name")
-    nutriscore = producto.get("nutriscore_grade")
-    if not nombre or not nutriscore or nutriscore == "unknown":
+    if respuesta.status_code == 429:
+        raise ToolError(f"{quien} limita temporalmente las consultas (error 429). Espera un minuto.")
+    if respuesta.status_code >= 500:
+        raise ToolError(f"{quien} falla ahora mismo (error {respuesta.status_code}). Prueba más tarde.")
+    if respuesta.status_code >= 400:
         raise ToolError(
-            f"Open Food Facts no tiene el nombre o el Nutri-Score del código {codigo_barras}. "
-            "Comprueba otro producto o consulta su ficha en Open Food Facts."
+            f"{quien} rechazó la consulta (error {respuesta.status_code}). "
+            "Revisa los parámetros enviados."
         )
-
-    return {
-        "codigo_barras": codigo_barras,
-        "nombre_producto": nombre,
-        "nutriscore": nutriscore,
-        "fuente": "Open Food Facts",
-    }
+    try:
+        return respuesta.json()
+    except ValueError:
+        raise ToolError(f"{quien} no devolvió una respuesta JSON válida.")
 
 
 def _pedir_csv_ine() -> str:
@@ -294,7 +136,7 @@ def _parsear_mortalidad_ine(contenido: str) -> list[dict]:
             continue
 
         codigo, nombre = coincidencia.groups()
-        if codigo not in {"001-102", "009-041", "046-049", "050-052", "053-061", "062-067"}:
+        if codigo not in CAUSAS_INE:
             continue
         try:
             year = int(fila["Periodo"])
@@ -321,6 +163,162 @@ def _parsear_mortalidad_ine(contenido: str) -> list[dict]:
     return sorted(observaciones, key=lambda item: (item["year"], item["cause_code"]))
 
 
+# ---------- Herramientas del proyecto ----------
+
+@mcp.tool(annotations=SOLO_LEER)
+def buscar_mortalidad_ine(
+    causa: Annotated[str | None, Field(
+        default=None,
+        description="Texto opcional para filtrar por causa (sin distinguir mayúsculas ni acentos), por ejemplo 'tumores' o 'circulatorio'.",
+        max_length=100,
+    )] = None,
+    year: Annotated[int | None, Field(
+        default=None,
+        description="Año opcional de la serie agregada, entre 2017 y 2025 (2025 es provisional).",
+        ge=2017,
+        le=2025,
+    )] = None,
+    deaths_min: Annotated[int | None, Field(
+        default=None,
+        description="Mínimo opcional de defunciones (entero desde 0).",
+        ge=0,
+    )] = None,
+    deaths_max: Annotated[int | None, Field(
+        default=None,
+        description="Máximo opcional de defunciones (entero no inferior a deaths_min).",
+        ge=0,
+    )] = None,
+    orden: Annotated[Literal["desc", "asc"], Field(
+        default="desc",
+        description='Orden por defunciones: "desc" de mayor a menor (por defecto) o "asc" de menor a mayor.',
+    )] = "desc",
+) -> dict:
+    """Consulta de solo lectura la tabla agregada public.mortalidad_ine en Supabase (España, 2017-2025).
+
+    Devuelve registros con año (year), código CIE-10 (cause_code), causa (cause), defunciones (deaths)
+    y si el dato es provisional (provisional). No contiene datos individuales y no debe vincularse
+    con las estimaciones de una persona.
+    """
+    if deaths_min is not None and deaths_max is not None and deaths_max < deaths_min:
+        raise ToolError("deaths_max no puede ser inferior a deaths_min.")
+
+    supabase_url = os.environ.get("SUPABASE_URL", DEFAULT_SUPABASE_URL).rstrip("/")
+    publishable_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+    if not publishable_key:
+        raise ToolError(
+            "Falta configurar la variable de entorno SUPABASE_PUBLISHABLE_KEY en el servidor MCP."
+        )
+
+    filas = _pedir_json(
+        "GET",
+        f"{supabase_url}/rest/v1/mortalidad_ine",
+        "Supabase (mortalidad_ine)",
+        params={"select": "year,cause_code,cause,deaths,provisional"},
+        headers={
+            "apikey": publishable_key,
+            "Authorization": f"Bearer {publishable_key}",
+        },
+        timeout=20.0,
+    )
+    if not isinstance(filas, list):
+        raise ToolError("Supabase devolvió un formato inesperado al leer public.mortalidad_ine.")
+
+    filtro_causa = _comparable(causa) if causa and causa.strip() else ""
+    resultados = []
+    for fila in filas:
+        if not isinstance(fila, dict):
+            continue
+        if year is not None and fila.get("year") != year:
+            continue
+        if filtro_causa and filtro_causa not in _comparable(str(fila.get("cause") or "")):
+            continue
+        muertes = fila.get("deaths")
+        if not isinstance(muertes, int):
+            continue
+        if deaths_min is not None and muertes < deaths_min:
+            continue
+        if deaths_max is not None and muertes > deaths_max:
+            continue
+        resultados.append({
+            "year": fila["year"],
+            "cause_code": fila["cause_code"],
+            "cause": fila["cause"],
+            "deaths": muertes,
+            "provisional": bool(fila.get("provisional", False)),
+        })
+
+    if not resultados:
+        raise ToolError(
+            "No hay registros en public.mortalidad_ine que coincidan con esos filtros. "
+            "Prueba ampliando el año, la causa o el rango de defunciones."
+        )
+
+    resultados.sort(
+        key=lambda item: (-item["deaths"] if orden == "desc" else item["deaths"], item["year"], item["cause_code"])
+    )
+    return {
+        "registros": resultados,
+        "total_registros": len(resultados),
+        "fuente": "Supabase public.mortalidad_ine (INE España 2017–2025; 2025 provisional)",
+    }
+
+
+@mcp.tool(annotations=SOLO_LEER)
+def predecir_salud(
+    age: Annotated[int, Field(
+        description="Edad en años, entre 15 y 120.",
+        ge=15,
+        le=120,
+    )],
+    sex: Annotated[Literal["1", "2"], Field(
+        description='Sexo según la encuesta del INE: "1" hombre, "2" mujer.',
+    )],
+    bmi: Annotated[Literal["1", "2", "3", "4", "9"], Field(
+        description='Categoría de IMC: "1" bajo peso, "2" peso normal, "3" sobrepeso, "4" obesidad, "9" no sabe o prefiere no indicarlo.',
+    )],
+    smoking: Annotated[Literal["1", "2", "3", "4", "8", "9"], Field(
+        description='Tabaquismo: "1" diario, "2" ocasional, "3" exfumador, "4" nunca, "8" o "9" desconocido.',
+    )],
+    activity: Annotated[int, Field(
+        description="Días de actividad física en una semana, entre 0 y 7.",
+        ge=0,
+        le=7,
+    )],
+) -> dict:
+    """Devuelve estimaciones exploratorias de respuestas declaradas de diabetes y condición cardiovascular.
+
+    Llama a POST /predict de la API de Anticipar para cuidar (entrenada con la Encuesta Europea de
+    Salud en España 2020). Describe respuestas retrospectivas de la encuesta; no diagnostica, no
+    calcula riesgo clínico ni predice enfermedad futura, y no guarda los parámetros enviados.
+    """
+    api_url = os.environ.get("PREDICT_API_URL", DEFAULT_PREDICT_API_URL).rstrip("/")
+    datos = _pedir_json(
+        "POST",
+        f"{api_url}/predict",
+        "La API de Anticipar para cuidar",
+        json_body={
+            "age": age,
+            "sex": sex,
+            "bmi": bmi,
+            "smoking": smoking,
+            "activity": activity,
+        },
+        timeout=60.0,
+    )
+    if not isinstance(datos, dict) or "diabetes" not in datos or "cardiovascular" not in datos:
+        raise ToolError("La API de estimación devolvió una respuesta incompleta. Prueba de nuevo más tarde.")
+
+    return {
+        "diabetes": datos["diabetes"],
+        "cardiovascular": datos["cardiovascular"],
+        "aviso": datos.get(
+            "disclaimer",
+            "Resultado exploratorio basado en respuestas de la encuesta del INE 2020; no es diagnóstico ni predicción clínica futura.",
+        ),
+        "fuente": "API Anticipar para cuidar (Encuesta Europea de Salud en España 2020, INE)",
+    }
+
+
 @mcp.tool(annotations=SOLO_LEER)
 def consultar_mortalidad_ine() -> dict:
     """Consulta datos agregados de mortalidad de España en la tabla oficial 49075 del INE.
@@ -342,13 +340,11 @@ def consultar_mortalidad_ine() -> dict:
     }
 
 
-# ---------- La aplicación web del MCP (main.py la monta y le pone el token) ----------
+# ---------- Aplicación web MCP (main.py la monta en /mcp y exige MCP_TOKEN) ----------
 
 app_mcp = mcp.streamable_http_app(
-    stateless_http=True,  # sin sesiones en memoria: Render gratis se duerme y las perdería
-    json_response=True,   # respuestas JSON normales, sin streaming
-    # Trampa 3: qué nombres de servidor se aceptan. Tu ordenador y tu URL de Render
-    # (Render pone RENDER_EXTERNAL_HOSTNAME sola). Sin esto, en Render: 421.
+    stateless_http=True,
+    json_response=True,
     transport_security=TransportSecuritySettings(
         allowed_hosts=["localhost:*", "127.0.0.1:*", os.environ.get("RENDER_EXTERNAL_HOSTNAME", "localhost")],
     ),
