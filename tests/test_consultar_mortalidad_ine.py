@@ -47,6 +47,8 @@ class ConsultarMortalidadIneTests(unittest.TestCase):
         self.assertIsInstance(contexto, ssl.SSLContext)
         self.assertEqual(ssl.CERT_REQUIRED, contexto.verify_mode)
         self.assertTrue(contexto.check_hostname)
+        subjects = [str(cert["subject"]) for cert in contexto.get_ca_certs()]
+        self.assertTrue(any("AC Componentes Informáticos" in subject for subject in subjects))
 
 
 if __name__ == "__main__":

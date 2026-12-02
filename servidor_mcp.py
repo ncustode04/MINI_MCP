@@ -39,6 +39,8 @@ CABECERAS = {
 DEFAULT_SUPABASE_URL = "https://lxgwhofkkpavqytdgtmg.supabase.co"
 DEFAULT_PREDICT_API_URL = "https://nicole-custode-1.onrender.com"
 CAUSAS_INE = {"001-102", "009-041", "046-049", "050-052", "053-061", "062-067"}
+# Supplemental CA for the incomplete chain served by INE; used only for this request.
+INE_CA_CERT = os.path.join(os.path.dirname(__file__), "certs", "fnmt-accomp.pem")
 
 mcp = MCPServer(
     name="anticipar-para-cuidar",
@@ -105,13 +107,15 @@ def _pedir_json(
 
 def _pedir_csv_ine() -> str:
     """Descarga el CSV oficial de la tabla 49075 del INE."""
+    contexto_tls = ssl.create_default_context()
+    contexto_tls.load_verify_locations(cafile=INE_CA_CERT)
     try:
         respuesta = httpx.get(
             "https://www.ine.es/jaxi/files/t/es/csv_bdsc/49075.csv",
             headers=CABECERAS,
             timeout=30,
             follow_redirects=True,
-            verify=ssl.create_default_context(),
+            verify=contexto_tls,
         )
     except httpx.HTTPError as error:
         logger.warning(
