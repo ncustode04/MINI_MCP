@@ -14,8 +14,10 @@ Reglas de esta base (mcp 2.x):
 """
 import csv
 import io
+import logging
 import os
 import re
+import ssl
 import unicodedata
 from typing import Annotated, Literal
 
@@ -25,6 +27,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
+
+logger = logging.getLogger(__name__)
 
 SOLO_LEER = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
@@ -107,8 +111,14 @@ def _pedir_csv_ine() -> str:
             headers=CABECERAS,
             timeout=30,
             follow_redirects=True,
+            verify=ssl.create_default_context(),
         )
-    except httpx.HTTPError:
+    except httpx.HTTPError as error:
+        logger.warning(
+            "Descarga del CSV del INE falló (%s): %s",
+            type(error).__name__,
+            error,
+        )
         raise ToolError("El INE no responde. Prueba otra vez más tarde.")
     if respuesta.status_code == 429:
         raise ToolError("El INE limita temporalmente las consultas. Espera un minuto y prueba otra vez.")
@@ -320,17 +330,28 @@ def predecir_salud(
 
 
 @mcp.tool(annotations=SOLO_LEER)
-def consultar_mortalidad_ine() -> dict:
+def consultar_mortalidad_ine(
+    year: Annotated[int | None, Field(
+        default=None,
+        description="Año opcional de la serie en directo del INE, entre 2017 y 2025.",
+        ge=2017,
+        le=2025,
+    )] = None,
+) -> dict:
     """Consulta datos agregados de mortalidad de España en la tabla oficial 49075 del INE.
 
     Úsala para comprobar cifras nuevas o revisadas desde 2017 para el total y los cinco
-    capítulos de causas incluidos en el proyecto. Devuelve las observaciones disponibles
-    con año, código, causa y defunciones; las filas sin cifra publicada se omiten.
+    capítulos de causas incluidos en el proyecto. Si se indica year, devuelve solo ese año.
+    Devuelve las observaciones disponibles con año, código, causa y defunciones; las filas
+    sin cifra publicada se omiten.
     """
     observaciones = _parsear_mortalidad_ine(_pedir_csv_ine())
+    if year is not None:
+        observaciones = [fila for fila in observaciones if fila["year"] == year]
     if not observaciones:
+        detalle_year = f" para {year}" if year is not None else ""
         raise ToolError(
-            "La tabla del INE no devolvió cifras para las causas previstas. "
+            f"La tabla del INE no devolvió cifras{detalle_year} para las causas previstas. "
             "Comprueba la tabla 49075 del INE e inténtalo más tarde."
         )
     return {
