@@ -30,7 +30,7 @@ class ConsultarMortalidadIneTests(unittest.TestCase):
 
     @patch("servidor_mcp.httpx.get", side_effect=httpx.ConnectTimeout("tiempo agotado"))
     def test_registra_causa_tecnica_y_conserva_mensaje_publico(self, _get):
-        with self.assertLogs("servidor_mcp", level="WARNING") as capturado:
+        with self.assertLogs("uvicorn.error", level="WARNING") as capturado:
             with self.assertRaisesRegex(ToolError, "El INE no responde"):
                 _pedir_csv_ine()
 
