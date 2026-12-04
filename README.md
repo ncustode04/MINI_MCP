@@ -4,7 +4,7 @@ Servidor MCP del proyecto **Anticipar para cuidar**, con tres herramientas de so
 
 - `buscar_mortalidad_ine`: consulta `public.mortalidad_ine` en Supabase (serie agregada 2017–2025; 2025 provisional), con filtros por causa, año, rango de defunciones y orden.
 - `predecir_salud`: llama a `POST /predict` en la API del modelo (`https://nicole-custode-1.onrender.com`) para obtener estimaciones educativas de respuestas declaradas en la Encuesta Europea de Salud 2020 (no diagnostica ni predice enfermedad futura).
-- `consultar_mortalidad_ine`: descarga en directo el CSV oficial de la tabla 49075 del INE (usada por el agente programado para detectar cambios respecto a Supabase).
+- `consultar_mortalidad_ine`: descarga en directo el CSV oficial de la tabla 49075 del INE (usada por el agente programado para detectar cambios respecto a Supabase); permite filtrar opcionalmente por año (2017–2025).
 
 | Archivo | Qué hace | ¿Lo tocas? |
 |---|---|---|
@@ -13,6 +13,8 @@ Servidor MCP del proyecto **Anticipar para cuidar**, con tres herramientas de so
 | `main.py` | La aplicación web: `/health`, y el MCP en `/mcp` con token | No |
 | `requirements.txt` | Las versiones exactas probadas (`mcp==2.3.0`) | No |
 | `render.yaml` | Los valores de Render, por si usas "New, Blueprint" | Variables de entorno |
+
+`consultar_mortalidad_ine` acepta `year` opcional, de 2017 a 2025. Sin ese filtro conserva el comportamiento anterior y devuelve todos los años disponibles; `probar.py` verifica también que 2026 se rechace.
 
 ## Variables de entorno en Render y en local
 
@@ -48,6 +50,12 @@ Terminal 2:
 $env:MCP_URL = "http://localhost:8000/mcp"
 $env:MCP_TOKEN = "prueba-local"
 python probar.py
+```
+
+Las pruebas locales del filtro no necesitan conexión al INE:
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
 Si PowerShell dice "running scripts is disabled": `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` y vuelve a activar el entorno.

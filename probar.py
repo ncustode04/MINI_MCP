@@ -36,6 +36,8 @@ PRUEBAS = [
     ("predecir_salud", {"age": 60, "sex": "1", "bmi": "2", "smoking": "3", "activity": 3}, False),
     ("predecir_salud", {"age": 12, "sex": "1", "bmi": "2", "smoking": "3", "activity": 3}, True),
     ("consultar_mortalidad_ine", {}, False),
+    ("consultar_mortalidad_ine", {"year": 2025}, False),
+    ("consultar_mortalidad_ine", {"year": 2026}, True),
 ]
 
 
